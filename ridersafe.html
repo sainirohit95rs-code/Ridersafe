@@ -1,0 +1,537 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>RiderSafe</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#111111">
+<meta name="description" content="Live speed, over-limit warnings, a risk score and a crash alert for riders and drivers.">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<style>
+:root { color-scheme: light; }
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+[hidden] { display: none !important; }
+body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: #fff; color: #111; }
+button { font-family: inherit; touch-action: manipulation; }
+main { max-width: 480px; margin: 0 auto; padding: max(24px, env(safe-area-inset-top)) 20px 40px; display: flex; flex-direction: column; align-items: center; }
+.speed { font-size: 112px; font-weight: 700; line-height: 1; }
+.unit { font-size: 22px; color: #555; margin-bottom: 16px; }
+.limitRow { display: flex; align-items: center; margin-bottom: 20px; }
+.step { width: 56px; height: 56px; border-radius: 50%; border: 0; background: #eee; font-size: 30px; color: #111; }
+.limitBox { margin: 0 24px; text-align: center; }
+.limitValue { font-size: 40px; font-weight: 700; }
+.small { font-size: 13px; color: #555; text-align: center; margin-top: 4px; }
+.level { font-size: 22px; font-weight: 700; margin-bottom: 8px; }
+.bar { width: 100%; height: 14px; border-radius: 7px; background: #eee; overflow: hidden; margin-bottom: 20px; }
+.barFill { height: 14px; width: 0; transition: width 0.3s; }
+.chips { display: flex; flex-wrap: wrap; justify-content: center; }
+.chip { margin: 4px; padding: 8px 16px; border-radius: 20px; border: 0; background: #eee; font-size: 15px; color: #111; }
+.chip.on { background: #1565c0; color: #fff; }
+input { width: 100%; margin-top: 20px; padding: 12px; font-size: 16px; border: 1px solid #ccc; border-radius: 8px; }
+.main { width: 100%; margin-top: 20px; padding: 16px; border: 0; border-radius: 12px; background: #2e7d32; color: #fff; font-size: 20px; font-weight: 700; }
+.main.stop { background: #c62828; }
+.link { margin-top: 16px; padding: 8px; border: 0; background: none; color: #1565c0; font-size: 16px; }
+.message { margin-top: 12px; color: #c62828; text-align: center; min-height: 1em; }
+.disclaimer { margin-top: 24px; font-size: 12px; color: #777; text-align: center; }
+.overlay { position: fixed; inset: 0; background: #b71c1c; color: #fff; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 24px; text-align: center; }
+.overlay h2 { font-size: 40px; margin: 0; }
+.overlay p { font-size: 16px; margin: 8px 0 0; }
+.count { font-size: 110px; font-weight: 700; line-height: 1.1; }
+.ok { margin-top: 32px; width: 100%; padding: 28px; border: 0; border-radius: 16px; background: #fff; color: #b71c1c; font-size: 32px; font-weight: 700; }
+.sos { margin-top: 16px; display: block; width: 100%; padding: 20px; border-radius: 16px; background: #fff; color: #b71c1c; font-size: 22px; font-weight: 700; text-decoration: none; }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+</head>
+<body>
+<main>
+  <div id="speed" class="speed">0</div>
+  <div class="unit">km/h</div>
+
+  <div class="limitRow">
+    <button id="limDown" class="step" aria-label="Lower speed limit">-</button>
+    <div class="limitBox">
+      <div id="limit" class="limitValue">50</div>
+      <div class="small">speed limit (you set it)</div>
+    </div>
+    <button id="limUp" class="step" aria-label="Raise speed limit">+</button>
+  </div>
+
+  <div id="level" class="level">Risk 0/100 - Low</div>
+  <div class="bar"><div id="barFill" class="barFill"></div></div>
+
+  <div class="chips">
+    <button id="chipRain" class="chip" aria-pressed="false">Rain</button>
+    <button id="chipFog" class="chip" aria-pressed="false">Fog</button>
+    <button id="chipVeh" class="chip on" aria-pressed="true">Two-wheeler</button>
+  </div>
+  <div id="stats" class="small"></div>
+
+  <input id="contact" type="tel" placeholder="Emergency contact number" autocomplete="off">
+
+  <button id="rideBtn" class="main">Start ride</button>
+  <button id="testBtn" class="link">Test the crash alert</button>
+  <div id="message" class="message" role="status"></div>
+
+  <p class="disclaimer">Advisory only. Keep your eyes on the road. This is not a certified safety device, and the risk score is an estimate, not a chance of a crash. Keep this screen open and on while riding.</p>
+</main>
+
+<div id="overlay" class="overlay" role="alertdialog" aria-live="assertive" aria-labelledby="ovTitle" hidden>
+  <h2 id="ovTitle">Are you OK?</h2>
+  <div id="count" class="count">30</div>
+  <p id="ovText">An emergency message will be prepared if you do not respond.</p>
+  <button id="okBtn" class="ok">I AM OK</button>
+  <a id="sosLink" class="sos" href="#" hidden>Send emergency message</a>
+</div>
+
+<script>
+// LOGIC START
+const MIN_SPEED_BEFORE_CRASH_KMH = 25;
+const MAX_SPEED_AFTER_CRASH_KMH = 5;
+
+function speedPoints(speedKmh, limitKmh) {
+  if (!limitKmh || speedKmh <= limitKmh) return 0;
+  const over = (speedKmh - limitKmh) / limitKmh;
+  const ratio = Math.min(over / 0.5, 1);
+  return 50 * ratio * ratio;
+}
+
+function conditionPoints({ rain, fog, night }) {
+  return (rain ? 8 : 0) + (fog ? 10 : 0) + (night ? 7 : 0);
+}
+
+function behaviorPoints({ harshBrakes, tripHours }) {
+  return Math.min(harshBrakes * 5, 15) + (tripHours > 3 ? 10 : 0);
+}
+
+function riskScore(input) {
+  const base =
+    speedPoints(input.speedKmh, input.limitKmh) +
+    conditionPoints(input) +
+    behaviorPoints(input);
+  const score = base * (input.twoWheeler ? 1.2 : 1);
+  return Math.min(100, Math.round(score));
+}
+
+function riskLevel(score) {
+  if (score < 25) return { label: 'Low', color: '#2e7d32' };
+  if (score < 50) return { label: 'Elevated', color: '#f9a825' };
+  if (score < 75) return { label: 'High', color: '#ef6c00' };
+  return { label: 'Critical', color: '#c62828' };
+}
+
+function shouldTriggerCrash({ speedBeforeKmh, speedAfterKmh }) {
+  return (
+    speedBeforeKmh >= MIN_SPEED_BEFORE_CRASH_KMH &&
+    speedAfterKmh <= MAX_SPEED_AFTER_CRASH_KMH
+  );
+}
+// LOGIC END
+
+// Tuning values. These are starting guesses: adjust them using real ride data.
+const SPIKE_G = 4;              // acceleration spike (in g) that counts as a possible impact
+const CHECK_DELAY_MS = 8000;    // wait this long after a spike, then check if the vehicle stopped
+const COUNTDOWN_SECONDS = 30;   // time the rider has to answer "Are you OK?"
+const HARSH_BRAKE_MS2 = 3.5;    // braking harder than this (m/s per second) counts as a hard brake
+
+const $ = (id) => document.getElementById(id);
+
+const state = {
+  riding: false,
+  speedKmh: 0,
+  limitKmh: 50,
+  rain: false,
+  fog: false,
+  twoWheeler: true,
+  harshBrakes: 0,
+  tripHours: 0,
+  contact: '',
+  countdown: null,
+};
+
+let watchId = null;
+let wakeLock = null;
+let checkTimer = null;
+let countdownTimer = null;
+let vibTimer = null;
+let lastCoords = null;
+let lastFix = null;
+let prevSample = null;
+let samples = [];
+let brakeTimes = [];
+let lastBrake = 0;
+let lastWarn = 0;
+let tripStart = 0;
+let speedNow = 0;
+let alertActive = false;
+
+function loadSettings() {
+  try {
+    const s = JSON.parse(localStorage.getItem('ridersafe') || '{}');
+    if (s.limitKmh > 0) state.limitKmh = s.limitKmh;
+    if (typeof s.twoWheeler === 'boolean') state.twoWheeler = s.twoWheeler;
+    if (typeof s.contact === 'string') state.contact = s.contact;
+  } catch (e) {
+    // saved settings are optional
+  }
+}
+
+function saveSettings() {
+  try {
+    localStorage.setItem(
+      'ridersafe',
+      JSON.stringify({
+        limitKmh: state.limitKmh,
+        twoWheeler: state.twoWheeler,
+        contact: state.contact,
+      })
+    );
+  } catch (e) {
+    // saving is optional
+  }
+}
+
+function vibrate(pattern) {
+  try {
+    if (navigator.vibrate) navigator.vibrate(pattern);
+  } catch (e) {
+    // vibration is optional
+  }
+}
+
+function speak(text) {
+  try {
+    if (!('speechSynthesis' in window)) return;
+    window.speechSynthesis.cancel();
+    window.speechSynthesis.speak(new SpeechSynthesisUtterance(text));
+  } catch (e) {
+    // voice is optional
+  }
+}
+
+function say(text) {
+  $('message').textContent = text;
+}
+
+function isNight() {
+  const h = new Date().getHours();
+  return h >= 19 || h < 6;
+}
+
+function render() {
+  const night = isNight();
+  const score = riskScore({
+    speedKmh: state.speedKmh,
+    limitKmh: state.limitKmh,
+    rain: state.rain,
+    fog: state.fog,
+    night,
+    harshBrakes: state.harshBrakes,
+    tripHours: state.tripHours,
+    twoWheeler: state.twoWheeler,
+  });
+  const level = riskLevel(score);
+
+  $('speed').textContent = state.speedKmh;
+  $('limit').textContent = state.limitKmh;
+  $('level').textContent = 'Risk ' + score + '/100 - ' + level.label;
+  $('level').style.color = level.color;
+  $('barFill').style.width = score + '%';
+  $('barFill').style.background = level.color;
+
+  $('chipRain').classList.toggle('on', state.rain);
+  $('chipRain').setAttribute('aria-pressed', String(state.rain));
+  $('chipFog').classList.toggle('on', state.fog);
+  $('chipFog').setAttribute('aria-pressed', String(state.fog));
+  $('chipVeh').classList.toggle('on', state.twoWheeler);
+  $('chipVeh').setAttribute('aria-pressed', String(state.twoWheeler));
+  $('chipVeh').textContent = state.twoWheeler ? 'Two-wheeler' : 'Car';
+
+  $('stats').textContent =
+    'Night: ' + (night ? 'yes' : 'no') +
+    ' | Hard brakes (5 min): ' + state.harshBrakes +
+    ' | Trip: ' + state.tripHours.toFixed(1) + ' h';
+
+  $('rideBtn').textContent = state.riding ? 'Stop ride' : 'Start ride';
+  $('rideBtn').classList.toggle('stop', state.riding);
+}
+
+function haversine(a, b) {
+  const R = 6371000;
+  const rad = Math.PI / 180;
+  const dLat = (b.latitude - a.latitude) * rad;
+  const dLon = (b.longitude - a.longitude) * rad;
+  const x =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(a.latitude * rad) * Math.cos(b.latitude * rad) * Math.sin(dLon / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(x));
+}
+
+function checkWarnings() {
+  if (!state.riding || alertActive || !state.limitKmh) return;
+  const now = Date.now();
+  const over = (state.speedKmh - state.limitKmh) / state.limitKmh;
+  if (over > 0.15 && now - lastWarn > 8000) {
+    lastWarn = now;
+    vibrate([400, 150, 400]);
+    speak('Danger. Slow down now.');
+  } else if (over > 0.05 && now - lastWarn > 15000) {
+    lastWarn = now;
+    vibrate(300);
+    speak('Slow down.');
+  }
+}
+
+function onPosition(pos) {
+  const now = Date.now();
+  const c = pos.coords;
+  lastCoords = { latitude: c.latitude, longitude: c.longitude };
+
+  let mps = c.speed;
+  if ((mps === null || mps === undefined || Number.isNaN(mps)) && lastFix) {
+    // Some phones give no speed value, so work it out from the distance moved.
+    const dt = (now - lastFix.t) / 1000;
+    if (dt > 0.5 && dt < 10) {
+      const d = haversine(lastFix.c, lastCoords);
+      const noise = Math.max((c.accuracy || 0) * 0.5, 3);
+      mps = d < noise ? 0 : d / dt;
+    }
+  }
+  lastFix = { t: now, c: lastCoords };
+  if (mps === null || mps === undefined || Number.isNaN(mps) || mps < 0) return;
+
+  const kmh = mps < 1 ? 0 : Math.round(mps * 3.6);
+  speedNow = kmh;
+  state.speedKmh = kmh;
+  state.tripHours = (now - tripStart) / 3600000;
+
+  samples.push({ t: now, kmh });
+  while (samples.length && now - samples[0].t > 10000) samples.shift();
+
+  if (prevSample) {
+    const dt = (now - prevSample.t) / 1000;
+    if (dt > 0.5 && dt < 5) {
+      const decel = (prevSample.mps - mps) / dt;
+      if (decel > HARSH_BRAKE_MS2 && now - lastBrake > 3000) {
+        lastBrake = now;
+        brakeTimes.push(now);
+      }
+    }
+  }
+  prevSample = { t: now, mps };
+  brakeTimes = brakeTimes.filter((t) => now - t < 300000);
+  state.harshBrakes = brakeTimes.length;
+
+  render();
+  checkWarnings();
+}
+
+function onGeoError(err) {
+  if (err && err.code === 1) {
+    say('Location is blocked. Allow location for this site in Chrome, then try again.');
+    stopRide();
+  } else {
+    say('Waiting for a GPS signal. Go outside or near a window.');
+  }
+}
+
+function onMotion(e) {
+  const a = e.accelerationIncludingGravity;
+  if (!a || a.x === null || a.y === null || a.z === null) return;
+  const g = Math.sqrt(a.x * a.x + a.y * a.y + a.z * a.z) / 9.81;
+  if (g < SPIKE_G || checkTimer || alertActive) return;
+
+  const now = Date.now();
+  const recent = samples.filter((s) => now - s.t < 5000).map((s) => s.kmh);
+  const speedBefore = Math.max(0, ...recent);
+  if (speedBefore < MIN_SPEED_BEFORE_CRASH_KMH) return;
+
+  checkTimer = setTimeout(() => {
+    checkTimer = null;
+    if (shouldTriggerCrash({ speedBeforeKmh: speedBefore, speedAfterKmh: speedNow })) {
+      startCrashPrompt();
+    }
+  }, CHECK_DELAY_MS);
+}
+
+async function enableMotion() {
+  // Listen first. Android needs no permission, and on iPhone the events only
+  // start arriving once the permission below is granted.
+  window.addEventListener('devicemotion', onMotion);
+  try {
+    if (typeof DeviceMotionEvent !== 'undefined' &&
+        typeof DeviceMotionEvent.requestPermission === 'function') {
+      await DeviceMotionEvent.requestPermission();
+    }
+  } catch (e) {
+    // crash detection needs motion access
+  }
+}
+
+async function requestWakeLock() {
+  try {
+    if ('wakeLock' in navigator) {
+      wakeLock = await navigator.wakeLock.request('screen');
+    }
+  } catch (e) {
+    // keeping the screen on is optional
+  }
+}
+
+function releaseWakeLock() {
+  try {
+    if (wakeLock) wakeLock.release();
+  } catch (e) {
+    // nothing to release
+  }
+  wakeLock = null;
+}
+
+function startRide() {
+  if (!('geolocation' in navigator)) {
+    say('This browser does not support location.');
+    return;
+  }
+  say('');
+  state.riding = true;
+  state.harshBrakes = 0;
+  state.tripHours = 0;
+  tripStart = Date.now();
+  samples = [];
+  brakeTimes = [];
+  prevSample = null;
+  lastFix = null;
+  lastWarn = 0;
+
+  watchId = navigator.geolocation.watchPosition(onPosition, onGeoError, {
+    enableHighAccuracy: true,
+    maximumAge: 0,
+    timeout: 15000,
+  });
+  enableMotion();
+  requestWakeLock();
+  vibrate(50);
+  render();
+}
+
+function stopRide() {
+  state.riding = false;
+  state.speedKmh = 0;
+  speedNow = 0;
+  if (watchId !== null) navigator.geolocation.clearWatch(watchId);
+  watchId = null;
+  window.removeEventListener('devicemotion', onMotion);
+  if (checkTimer) clearTimeout(checkTimer);
+  checkTimer = null;
+  releaseWakeLock();
+  render();
+}
+
+function startCrashPrompt() {
+  if (alertActive) return;
+  alertActive = true;
+  state.countdown = COUNTDOWN_SECONDS;
+  $('ovTitle').textContent = 'Are you OK?';
+  $('ovText').textContent = 'An emergency message will be prepared if you do not respond.';
+  $('okBtn').textContent = 'I AM OK';
+  $('sosLink').hidden = true;
+  $('overlay').hidden = false;
+  vibrate([800]);
+  vibTimer = setInterval(() => vibrate([800]), 1300);
+  tick();
+}
+
+function tick() {
+  $('count').textContent = state.countdown;
+  if (state.countdown <= 0) {
+    finishCountdown();
+    return;
+  }
+  if (state.countdown % 5 === 0) speak('Are you okay? Tap I am okay.');
+  countdownTimer = setTimeout(() => {
+    state.countdown -= 1;
+    tick();
+  }, 1000);
+}
+
+function closePrompt() {
+  clearTimeout(countdownTimer);
+  clearInterval(vibTimer);
+  vibrate(0);
+  try {
+    if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+  } catch (e) {
+    // voice is optional
+  }
+  alertActive = false;
+  state.countdown = null;
+  $('overlay').hidden = true;
+}
+
+function finishCountdown() {
+  clearInterval(vibTimer);
+  vibrate(0);
+  $('ovTitle').textContent = 'No answer';
+  $('okBtn').textContent = 'DISMISS';
+
+  const number = state.contact.replace(/[^\d+]/g, '');
+  const where = lastCoords
+    ? 'https://maps.google.com/?q=' + lastCoords.latitude + ',' + lastCoords.longitude
+    : 'location unknown';
+  const text = 'Possible crash detected. Location: ' + where;
+
+  if (number) {
+    const href = 'sms:' + number + '?body=' + encodeURIComponent(text);
+    $('sosLink').href = href;
+    $('sosLink').hidden = false;
+    $('ovText').textContent = 'Tap the button to send your location.';
+    speak('No answer. Opening the emergency message.');
+    window.location.href = href;
+  } else {
+    $('ovText').textContent = 'No emergency number is saved. Add one on the main screen.';
+    speak('No answer, and no emergency number is saved.');
+  }
+}
+
+$('limDown').addEventListener('click', () => {
+  state.limitKmh = Math.max(5, state.limitKmh - 5);
+  saveSettings();
+  render();
+});
+$('limUp').addEventListener('click', () => {
+  state.limitKmh = Math.min(200, state.limitKmh + 5);
+  saveSettings();
+  render();
+});
+$('chipRain').addEventListener('click', () => { state.rain = !state.rain; render(); });
+$('chipFog').addEventListener('click', () => { state.fog = !state.fog; render(); });
+$('chipVeh').addEventListener('click', () => {
+  state.twoWheeler = !state.twoWheeler;
+  saveSettings();
+  render();
+});
+$('contact').addEventListener('input', (e) => {
+  state.contact = e.target.value;
+  saveSettings();
+});
+$('rideBtn').addEventListener('click', () => {
+  if (state.riding) stopRide();
+  else startRide();
+});
+$('testBtn').addEventListener('click', startCrashPrompt);
+$('okBtn').addEventListener('click', closePrompt);
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && state.riding) requestWakeLock();
+});
+
+loadSettings();
+$('contact').value = state.contact;
+render();
+
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('sw.js').catch(() => {});
+}
+</script>
+</body>
+</html>
